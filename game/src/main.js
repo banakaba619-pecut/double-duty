@@ -70,7 +70,13 @@ window.addEventListener('keydown', (event) => input.handleKey(event));
 
 // Mute by default in shot mode: no user gesture exists, and a screenshot
 // run must stay silent and deterministic.
-if (shotMode) setMuted(true);
+if (shotMode) {
+  setMuted(true);
+  // Freeze every animation at its final state so a screenshot always
+  // catches the settled frame (see the .shot-mode rules in styles.css:
+  // confetti pieces are re-placed at their landing spots).
+  document.documentElement.classList.add('shot-mode');
+}
 
 if (shotMode) {
   try {

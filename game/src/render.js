@@ -22,11 +22,37 @@ function button(cls, text, action, data) {
 
 const KEY_ROWS = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
 
+const CONFETTI_COLORS = ['#d9a521', '#0e9bb5', '#1d7a3d', '#16233f', '#c0392b'];
+
+// Deterministic confetti scatter: every position comes from the piece
+// index, never Math.random, so ?shot= screenshots are identical run to
+// run. Each piece carries --x/--dx/--land/--rot/--size/--dur/--delay/--c;
+// CSS animates the fall, and .shot-mode re-places each piece at --land
+// directly (final settled state, no mid-animation capture).
+function confettiPieces(container, count, landMin, landMax) {
+  container.innerHTML = '';
+  for (let i = 0; i < count; i += 1) {
+    const piece = el('span', 'confetti-piece');
+    const h1 = ((i * 2654435761) % 1000) / 1000;
+    const h2 = ((i * 40503 + 7) % 1000) / 1000;
+    const h3 = ((i * 65599 + 13) % 1000) / 1000;
+    piece.style.setProperty('--x', `${(4 + h1 * 92).toFixed(1)}%`);
+    piece.style.setProperty('--dx', `${((h2 - 0.5) * 120).toFixed(0)}px`);
+    piece.style.setProperty('--land', `${(landMin + h3 * (landMax - landMin)).toFixed(0)}px`);
+    piece.style.setProperty('--rot', `${((h2 - 0.5) * 720).toFixed(0)}deg`);
+    piece.style.setProperty('--size', `${(8 + h1 * 8).toFixed(0)}px`);
+    piece.style.setProperty('--dur', `${(1.6 + h3 * 1.2).toFixed(2)}s`);
+    piece.style.setProperty('--delay', `${(h2 * 0.5).toFixed(2)}s`);
+    piece.style.setProperty('--c', CONFETTI_COLORS[i % CONFETTI_COLORS.length]);
+    container.appendChild(piece);
+  }
+}
+
 export function createRenderer(world, root, opts) {
   const onAction = (opts && opts.onAction) || (() => {});
   const example = (opts && opts.examplePair) || null;
 
-  const cache = { pair: null, feedback: null, screen: null, score: -1, lives: -1 };
+  const cache = { pair: null, feedback: null, screen: null, score: -1, lives: -1, slotsSig: null, clearSig: null };
 
   // ---------------------------------------------------------------- start
   const scrStart = el('section', 'screen scr-start');
@@ -185,6 +211,11 @@ export function createRenderer(world, root, opts) {
   const feedbackBox = el('div', 'feedback');
   scrPlay.appendChild(feedbackBox);
 
+  // Small confetti burst over the slots + feedback area on a PERFECT.
+  const miniConfetti = el('div', 'confetti confetti-mini');
+  miniConfetti.setAttribute('aria-hidden', 'true');
+  scrPlay.appendChild(miniConfetti);
+
   const kb = el('div', 'keyboard');
   for (const row of KEY_ROWS) {
     const rowEl = el('div', 'kb-row');
@@ -204,11 +235,14 @@ export function createRenderer(world, root, opts) {
   const muteBtn = button('btn btn-secondary', '🔊 Sound', 'mute');
   playActions.appendChild(muteBtn);
   scrPlay.appendChild(playActions);
-  scrPlay.appendChild(el('p', 'controls-note', 'Type letters · Enter submit · Backspace erase · Esc pause · Shift+H hint · Shift+M mute'));
+  scrPlay.appendChild(el('p', 'controls-note', 'Type letters · Enter submit · Backspace erase · Esc pause'));
 
   // ---------------------------------------------------------------- level clear
   const scrClear = el('section', 'screen scr-clear');
   scrClear.id = 'scr-clear';
+  const clearConfetti = el('div', 'confetti');
+  clearConfetti.setAttribute('aria-hidden', 'true');
+  scrClear.appendChild(clearConfetti);
   scrClear.appendChild(el('h2', 'screen-title', 'LEVEL CLEAR!'));
   const starsBox = el('div', 'stars');
   scrClear.appendChild(starsBox);
@@ -218,6 +252,19 @@ export function createRenderer(world, root, opts) {
   scrClear.appendChild(clearRows);
   const clearTotal = el('p', 'clear-total', '');
   scrClear.appendChild(clearTotal);
+  const clearProgress = el('div', 'clear-progress');
+  const clearProgressLabel = el('p', 'clear-progress-label', '');
+  clearProgress.appendChild(clearProgressLabel);
+  const progressDots = el('div', 'progress-dots');
+  clearProgress.appendChild(progressDots);
+  scrClear.appendChild(clearProgress);
+  const nextCard = el('div', 'next-card');
+  nextCard.appendChild(el('p', 'next-label', 'NEXT UP'));
+  const nextTitle = el('p', 'next-title', '');
+  nextCard.appendChild(nextTitle);
+  const nextTeaser = el('p', 'next-teaser', '');
+  nextCard.appendChild(nextTeaser);
+  scrClear.appendChild(nextCard);
   scrClear.appendChild(button('btn btn-primary', 'Continue ▶', 'continue'));
 
   // ---------------------------------------------------------------- game over
@@ -268,8 +315,14 @@ export function createRenderer(world, root, opts) {
   };
 
   function renderSlots() {
-    slotsBox.innerHTML = '';
     const fb = world.feedback;
+    // Rebuild only when the slots actually changed. Without this guard
+    // the DOM is recreated every frame and the .correct tile-pop
+    // animation restarts before it can ever be seen.
+    const sig = `${world.slots.map((s) => `${s.letter}${s.fromHint ? 'h' : ''}`).join('|')}#${fb ? fb.kind : ''}${fb && fb.kind === 'timeout' ? world.answer() : ''}`;
+    if (cache.slotsSig === sig) return;
+    cache.slotsSig = sig;
+    slotsBox.innerHTML = '';
     if (fb && fb.kind === 'timeout' && world.pair) {
       // Reveal the missed word so the player (and the judge) sees it.
       for (const ch of world.answer()) {
@@ -288,6 +341,7 @@ export function createRenderer(world, root, opts) {
 
   function renderFeedback() {
     feedbackBox.innerHTML = '';
+    miniConfetti.innerHTML = '';
     const fb = world.feedback;
     const correct = fb && fb.kind === 'correct';
     clueA.classList.toggle('checked', Boolean(correct));
@@ -304,6 +358,7 @@ export function createRenderer(world, root, opts) {
       if (fb.mult > 1) chips.appendChild(el('span', 'chip chip-mult', `Combo ×${fb.mult}`));
       feedbackBox.appendChild(chips);
       feedbackBox.appendChild(el('p', 'fb-line fb-good', 'Both clues fit. One word, two meanings!'));
+      if (fb.perfect) confettiPieces(miniConfetti, 10, 30, 190);
     } else if (fb.kind === 'wrong') {
       const struck = el('span', 'struck', fb.guess);
       const line = el('p', 'fb-line fb-bad');
@@ -320,6 +375,11 @@ export function createRenderer(world, root, opts) {
   function renderLevelClear() {
     const lc = world.levelClear;
     if (!lc) return;
+    // The screen is static until Continue, so render once per clear.
+    // (Rebuilding every frame would restart the star pop + confetti.)
+    const sig = `${lc.level}|${lc.stars}|${lc.score}|${lc.bonus}|${lc.perfectInLevel}|${lc.correctInLevel}|${lc.lives}`;
+    if (cache.clearSig === sig) return;
+    cache.clearSig = sig;
     starsBox.innerHTML = '';
     for (let i = 0; i < 3; i += 1) {
       starsBox.appendChild(el('span', i < lc.stars ? 'star lit' : 'star', '★'));
@@ -341,6 +401,24 @@ export function createRenderer(world, root, opts) {
       clearRows.appendChild(row);
     }
     clearTotal.textContent = `Total score: ${lc.score}`;
+    // Progress + next-level preview: fills the old empty bottom third.
+    clearProgressLabel.textContent = `Level ${lc.level} of ${CONFIG.levels.length}`;
+    progressDots.innerHTML = '';
+    for (let i = 1; i <= CONFIG.levels.length; i += 1) {
+      const cls = ['progress-dot'];
+      if (i <= lc.level) cls.push('done');
+      else if (i === lc.level + 1) cls.push('current');
+      progressDots.appendChild(el('span', cls.join(' '), ''));
+    }
+    const next = CONFIG.levels.find((l) => l.level === lc.level + 1);
+    if (next) {
+      nextTitle.textContent = `Level ${next.level} · ${next.name}`;
+      nextTeaser.textContent = `10 new pairs · ${next.seconds}s on the clock · ${next.indonesian}`;
+    } else {
+      nextTitle.textContent = 'Endless Mode';
+      nextTeaser.textContent = `All 40 pairs reshuffled · ${CONFIG.endlessSeconds}s on the clock`;
+    }
+    confettiPieces(clearConfetti, 36, 120, 620);
   }
 
   function renderGameOver() {
@@ -361,6 +439,8 @@ export function createRenderer(world, root, opts) {
       cache.screen = screen;
       cache.pair = null;
       cache.feedback = null;
+      cache.slotsSig = null;
+      cache.clearSig = null;
       // The feedback box keeps its old DOM until the next feedback
       // object arrives — clear it now so a stale banner never survives
       // a screen change (e.g. level-clear -> next level).
